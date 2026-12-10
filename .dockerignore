@@ -1,0 +1,7 @@
+target/
+storage/
+.git/
+parser/.venv/
+__pycache__/
+*.pyc
+.env

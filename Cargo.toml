@@ -1,0 +1,3 @@
+[workspace]
+members = ["rag-core", "rag-api"]
+resolver = "2"
