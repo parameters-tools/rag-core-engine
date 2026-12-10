@@ -70,3 +70,17 @@ Executed against `POST /v1/generate` (`stream: true`):
 1. **Sub-millisecond Rust Core:** Chunker (`410k tokens/s`), sparse BM25 (`413k docs/s`), and RRF (`52.8k fusions/s`) add negligible CPU overhead.
 2. **Fast Retrieval & Deduplication:** Hybrid retrieval averages **`24.89 ms`** (`P95 35.54 ms`) with **`100%` Recall@5** and **`0.9667` MRR@5**; duplicate uploads short-circuit in **`3.88 ms`**.
 3. **Zero Hallucinated Citations & Instant Guardrails:** All grounded answers returned valid `[n]` citations (`0` out-of-range markers), and unanswerable/empty-collection queries short-circuited in **`12.43 ms`** without calling the LLM.
+
+---
+
+## 3. Production Stress & Chaos Test Results
+
+Executed via `python3 benchmarks/stress_test.py` against the live Docker Compose stack:
+
+| Scenario | Workload | Result | Observed Metrics |
+| :--- | :--- | :---: | :--- |
+| **Malformed & Hostile Inputs** | 0-byte file, `.exe` file, blank query, unknown job UUID, corrupt `.pdf`, SQLi + Unicode filename | **PASS** | `400` / `404` rejections, `corrupt.pdf` marked `FAILED`, SQLi/Unicode filename safely `INDEXED` |
+| **12-Way Duplicate Race** | 12 concurrent uploads of the identical file | **PASS** | `1` unique `doc_id` created (zero DB deadlocks), `INDEXED` |
+| **20-File Concurrent Burst** | 10× 40-row CSV + 10× multi-paragraph TXT simultaneously | **PASS** | `20/20` accepted (`0` dropped), all `INDEXED` in **`7,117.43 ms`** |
+| **50 Concurrent Retrievals** | 50 `POST /v1/retrieve` queries across 16 threads | **PASS** | **`0` errors**, **`99.06 QPS`**, P50 `155.40 ms`, P95 `157.35 ms`, P99 `166.69 ms` |
+| **Cascading Delete & Re-ingest** | `DELETE /v1/documents/{doc_id}` → chunks check → Qdrant filter check → re-upload | **PASS** | `404` chunks, `0` Qdrant hits, clean `202` → `INDEXED` on re-upload, `/health` `200 OK` |
