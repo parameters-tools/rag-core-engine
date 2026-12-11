@@ -15,7 +15,7 @@ use crossterm::terminal::{Clear, ClearType};
 use crate::client::{ChatMessage, DoneEvent, RagClient, SourceCitation, SseEvent};
 use crate::prompt::{PromptAction, Spinner, read_prompt_line};
 use crate::render::{
-    BOLD, GREEN, MUTED, RED, RESET, WHITE, YELLOW, YELLOW_BG, print_banner,
+    BOLD, GREEN, MUTED, RED, RESET, StreamRenderer, WHITE, YELLOW, YELLOW_BG, print_banner,
     render_sources_and_meta,
 };
 
@@ -295,24 +295,31 @@ async fn run_query(
     let mut sources: Vec<SourceCitation> = Vec::new();
     let mut full_answer = String::new();
     let mut done_meta: Option<DoneEvent> = None;
+    let mut renderer = StreamRenderer::new(0);
 
     while let Some(ev) = rx.recv().await {
         match ev {
             SseEvent::Sources(s) => {
+                renderer.set_max_cite(s.len());
                 sources = s;
                 if let Some(ref sp) = spinner {
                     sp.set_label("Generating...");
                 }
             }
             SseEvent::Token(delta) => {
-                if let Some(sp) = spinner.take() {
-                    sp.stop_and_clear().await;
-                    println!();
-                }
                 full_answer.push_str(&delta);
-                let mut out = stdout().lock();
-                let _ = write!(out, "{WHITE}{delta}{RESET}");
-                let _ = out.flush();
+                let lines = renderer.push_delta(&delta);
+                if !lines.is_empty() {
+                    if let Some(sp) = spinner.take() {
+                        sp.stop_and_clear().await;
+                        println!();
+                    }
+                    let mut out = stdout().lock();
+                    for line in lines {
+                        let _ = writeln!(out, "{line}");
+                    }
+                    let _ = out.flush();
+                }
             }
             SseEvent::Done(done) => {
                 done_meta = Some(done);
@@ -329,11 +336,20 @@ async fn run_query(
 
     if let Some(sp) = spinner.take() {
         sp.stop_and_clear().await;
+        if !renderer.has_printed() && !full_answer.is_empty() {
+            println!();
+        }
     }
 
-    if !full_answer.is_empty() {
-        println!();
+    let tail_lines = renderer.finish();
+    if !tail_lines.is_empty() {
+        let mut out = stdout().lock();
+        for line in tail_lines {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
     }
+
     render_sources_and_meta(&sources, done_meta.as_ref());
 
     if let Some(ref d) = done_meta
