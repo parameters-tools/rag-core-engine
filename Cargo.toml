@@ -1,3 +1,3 @@
 [workspace]
-members = ["rag-core", "rag-api"]
+members = ["rag-core", "rag-api", "rag-cli"]
 resolver = "2"
