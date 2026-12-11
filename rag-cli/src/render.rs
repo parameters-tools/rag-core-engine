@@ -23,17 +23,41 @@ pub fn term_width() -> usize {
 }
 
 pub fn print_banner(api_url: &str, collection: &str, online: bool) {
-    let status = if online {
-        format!("{GREEN}● ONLINE{RESET}")
+    let inner_w = term_width().saturating_sub(2).clamp(50, 96);
+    let top_rule = "─".repeat(inner_w);
+
+    let status_plain = if online { "● ONLINE" } else { "● OFFLINE" };
+    let status_colored = if online {
+        format!("{GREEN}{BOLD}● ONLINE{RESET}")
     } else {
-        format!("{RED}● OFFLINE{RESET}")
+        format!("{RED}{BOLD}● OFFLINE{RESET}")
     };
-    println!(
-        "\n{YELLOW}{BOLD}RAG CORE CLI{RESET}  {MUTED}collection:{RESET} {WHITE}{collection}{RESET}  {MUTED}api:{RESET} {api_url}  {status}"
+
+    let left_1 = "  RAG CORE CLI";
+    let right_1_plain = format!("collection: {collection}  {status_plain}  ");
+    let pad_1 = inner_w.saturating_sub(left_1.chars().count() + right_1_plain.chars().count());
+    let line_1 = format!(
+        "{YELLOW}{BOLD}{left_1}{RESET}{}{MUTED}collection: {RESET}{WHITE}{collection}{RESET}  {status_colored}  ",
+        " ".repeat(pad_1)
     );
-    println!(
-        "{MUTED}Commands: /ingest <file> · /docs · /collection <name> · /sources · /clear · /exit{RESET}\n"
+
+    let line_2_plain = format!("  api: {api_url}");
+    let pad_2 = inner_w.saturating_sub(line_2_plain.chars().count());
+    let line_2 = format!(
+        "  {MUTED}api: {RESET}{WHITE}{api_url}{RESET}{}",
+        " ".repeat(pad_2)
     );
+
+    let cmds = "  /ingest <file> · /docs · /collection <name> · /sources · /clear · /exit";
+    let cmds_truncated: String = cmds.chars().take(inner_w).collect();
+    let pad_3 = inner_w.saturating_sub(cmds_truncated.chars().count());
+    let line_3 = format!("{MUTED}{cmds_truncated}{RESET}{}", " ".repeat(pad_3));
+
+    println!("\n{YELLOW}┌{top_rule}┐{RESET}");
+    println!("{YELLOW}│{RESET}{line_1}{YELLOW}│{RESET}");
+    println!("{YELLOW}│{RESET}{line_2}{YELLOW}│{RESET}");
+    println!("{YELLOW}│{RESET}{line_3}{YELLOW}│{RESET}");
+    println!("{YELLOW}└{top_rule}┘{RESET}\n");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
