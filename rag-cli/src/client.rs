@@ -30,7 +30,13 @@ pub struct DoneEvent {
     pub hallucinated_citations: Vec<usize>,
     pub retrieval_ms: u64,
     pub generation_ms: u64,
+    #[serde(default)]
+    pub verify_ms: u64,
+    #[serde(default)]
+    pub reassigned_count: usize,
     pub refused: bool,
+    pub final_answer: Option<String>,
+    pub final_sources: Option<Vec<SourceCitation>>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,12 +52,15 @@ pub struct IngestResponse {
     pub job_id: Option<String>,
     pub doc_id: String,
     pub status: String,
+    pub chunk_count: Option<i32>,
+    pub page_count: Option<i32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JobStatus {
     pub status: String,
     pub chunk_count: Option<i32>,
+    pub page_count: Option<i32>,
     pub error_reason: Option<String>,
 }
 
@@ -95,7 +104,12 @@ impl RagClient {
             .is_ok_and(|r| r.status().is_success())
     }
 
-    pub async fn ingest_file(&self, path: &Path, collection_id: &str) -> Result<(u16, IngestResponse)> {
+    pub async fn ingest_file(
+        &self,
+        path: &Path,
+        collection_id: &str,
+        force: bool,
+    ) -> Result<(u16, IngestResponse)> {
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("failed to read {}", path.display()))?;
@@ -108,6 +122,7 @@ impl RagClient {
         let part = Part::bytes(bytes).file_name(filename);
         let form = Form::new()
             .text("collection_id", collection_id.to_string())
+            .text("force", if force { "true" } else { "false" })
             .part("file", part);
 
         let resp = self

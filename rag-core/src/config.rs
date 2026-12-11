@@ -79,6 +79,10 @@ impl AppConfig {
             .unwrap_or_else(|_| "64".to_string())
             .parse()
             .context("Invalid MIN_CHUNK_TOKENS")?;
+        let chunk_overlap_ratio: f32 = env::var("CHUNK_OVERLAP_RATIO")
+            .unwrap_or_else(|_| "0.15".to_string())
+            .parse()
+            .context("Invalid CHUNK_OVERLAP_RATIO")?;
 
         let provider_str = env::var("EMBEDDING_PROVIDER")
             .unwrap_or_else(|_| "ollama".to_string())
@@ -114,10 +118,26 @@ impl AppConfig {
             .unwrap_or_else(|_| "25".to_string())
             .parse()
             .context("Invalid RETRIEVAL_RRF_TOP_N")?;
+        let candidate_pool: u64 = env::var("RETRIEVAL_CANDIDATE_POOL")
+            .unwrap_or_else(|_| "20".to_string())
+            .parse()
+            .context("Invalid RETRIEVAL_CANDIDATE_POOL")?;
         let default_top_k: usize = env::var("RETRIEVAL_DEFAULT_TOP_K")
-            .unwrap_or_else(|_| "5".to_string())
+            .unwrap_or_else(|_| "6".to_string())
             .parse()
             .context("Invalid RETRIEVAL_DEFAULT_TOP_K")?;
+        let mmr_lambda: f32 = env::var("RETRIEVAL_MMR_LAMBDA")
+            .unwrap_or_else(|_| "0.70".to_string())
+            .parse()
+            .context("Invalid RETRIEVAL_MMR_LAMBDA")?;
+        let dedup_cosine_threshold: f32 = env::var("RETRIEVAL_DEDUP_COSINE_THRESHOLD")
+            .unwrap_or_else(|_| "0.92".to_string())
+            .parse()
+            .context("Invalid RETRIEVAL_DEDUP_COSINE_THRESHOLD")?;
+        let front_matter_penalty: f32 = env::var("RETRIEVAL_FRONT_MATTER_PENALTY")
+            .unwrap_or_else(|_| "0.85".to_string())
+            .parse()
+            .context("Invalid RETRIEVAL_FRONT_MATTER_PENALTY")?;
         let reranker_provider_str = env::var("RERANKER_PROVIDER")
             .unwrap_or_else(|_| "tei".to_string())
             .to_ascii_lowercase();
@@ -164,6 +184,9 @@ impl AppConfig {
             .unwrap_or_else(|_| "0.30".to_string())
             .parse()
             .context("Invalid GENERATION_MIN_RERANK_SCORE")?;
+        let expand_neighbors: bool = env::var("GENERATION_EXPAND_NEIGHBORS")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+            .unwrap_or(true);
 
         Ok(Self {
             database_url,
@@ -179,6 +202,7 @@ impl AppConfig {
                 max_chunk_tokens,
                 chunk_overlap_tokens,
                 min_chunk_tokens,
+                overlap_ratio: chunk_overlap_ratio,
             },
             indexer_config: IndexerConfig {
                 provider,
@@ -195,7 +219,11 @@ impl AppConfig {
                 qdrant_collection,
                 prefetch_limit,
                 rrf_top_n,
+                candidate_pool,
                 default_top_k,
+                mmr_lambda,
+                dedup_cosine_threshold,
+                front_matter_penalty,
                 reranker_provider,
                 reranker_base_url,
                 reranker_model,
@@ -209,6 +237,7 @@ impl AppConfig {
                 llm_temperature,
                 max_context_tokens,
                 min_rerank_score: generation_min_rerank_score,
+                expand_neighbors,
             },
         })
     }

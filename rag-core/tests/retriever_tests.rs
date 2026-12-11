@@ -19,6 +19,7 @@ fn hit(chunk_id: Uuid, doc_id: Uuid, content: &str) -> RetrievedChunk {
         rrf_score: 0.0,
         rerank_score: None,
         content: content.to_string(),
+        embedding: None,
     }
 }
 
@@ -70,7 +71,19 @@ fn build_qdrant_filter_handles_empty_and_populated_filters() {
 struct StubEmbedder;
 impl Embedder for StubEmbedder {
     fn embed_batch<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>>> {
-        Box::pin(async move { Ok(texts.iter().map(|_| vec![0.1; 4]).collect()) })
+        Box::pin(async move {
+            Ok(texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let mut v = vec![0.0_f32; 4];
+                    let b = t.as_bytes().first().copied().unwrap_or(i as u8) as usize;
+                    v[b % 4] = 1.0;
+                    v[(i + 1) % 4] += 0.25;
+                    v
+                })
+                .collect())
+        })
     }
 }
 
@@ -194,4 +207,73 @@ async fn falls_back_gracefully_to_rrf_when_reranker_fails() {
     assert_eq!(resp.results.len(), 2);
     assert_eq!(resp.results[0].chunk_id, c0.chunk_id);
     assert!(resp.results[0].rerank_score.is_none());
+}
+
+#[test]
+fn diversity_dedup_mmr_and_front_matter_penalty() {
+    use rag_core::retriever::diversity::{
+        apply_front_matter_penalty, dedup_near_duplicates, mmr_select,
+    };
+    use rag_core::retriever::RetrievedChunk;
+
+    let mut abstract_chunk = RetrievedChunk {
+        chunk_id: uuid::Uuid::new_v4(),
+        doc_id: uuid::Uuid::new_v4(),
+        source_filename: "paper.pdf".into(),
+        section_path: vec!["Title / Abstract".into()],
+        page_numbers: vec![1],
+        rrf_score: 0.90,
+        rerank_score: Some(0.90),
+        content: "Abstract overview of attention optimization.".into(),
+        embedding: None,
+    };
+    let mut intro_dup = RetrievedChunk {
+        chunk_id: uuid::Uuid::new_v4(),
+        doc_id: uuid::Uuid::new_v4(),
+        source_filename: "paper.pdf".into(),
+        section_path: vec!["I. Introduction".into()],
+        page_numbers: vec![1],
+        rrf_score: 0.85,
+        rerank_score: Some(0.85),
+        content: "Introduction repeating attention optimization.".into(),
+        embedding: None,
+    };
+    let method_chunk = RetrievedChunk {
+        chunk_id: uuid::Uuid::new_v4(),
+        doc_id: uuid::Uuid::new_v4(),
+        source_filename: "paper.pdf".into(),
+        section_path: vec!["III. Method".into()],
+        page_numbers: vec![3],
+        rrf_score: 0.82,
+        rerank_score: Some(0.82),
+        content: "EMA update equations optimize attention cost to O(n).".into(),
+        embedding: None,
+    };
+
+    // Front-matter penalty on a "how" query should push method_chunk to the top
+    let mut scored = vec![abstract_chunk.clone(), intro_dup.clone(), method_chunk.clone()];
+    apply_front_matter_penalty("How can we optimize attention cost?", &mut scored, 0.85);
+    assert_eq!(scored[0].chunk_id, method_chunk.chunk_id);
+
+    // Near-duplicate removal with cosine > 0.92
+    abstract_chunk.rerank_score = Some(0.90);
+    intro_dup.rerank_score = Some(0.85);
+    let embs = vec![
+        vec![1.0_f32, 0.0, 0.0],
+        vec![0.99_f32, 0.1, 0.0], // cosine ~0.995 with first
+        vec![0.0_f32, 1.0, 0.0],  // orthogonal method chunk
+    ];
+    let (deduped, deduped_embs) = dedup_near_duplicates(
+        vec![abstract_chunk.clone(), intro_dup, method_chunk.clone()],
+        &embs,
+        0.92,
+    );
+    assert_eq!(deduped.len(), 2);
+    assert_eq!(deduped[0].chunk_id, abstract_chunk.chunk_id);
+    assert_eq!(deduped[1].chunk_id, method_chunk.chunk_id);
+
+    // MMR selection picks diverse chunks
+    let query_emb = vec![0.8_f32, 0.6, 0.0];
+    let mmr = mmr_select(deduped, &deduped_embs, &query_emb, 2, 0.7);
+    assert_eq!(mmr.len(), 2);
 }

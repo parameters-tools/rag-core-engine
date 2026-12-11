@@ -108,3 +108,17 @@ def test_fast_digital_pdf_path_detects_and_extracts_text(tmp_path: Path):
     assert doc.elements[0].type == "heading"
     assert doc.elements[0].page_number == 1
     assert "Introduction to Fast Parsing" in doc.elements[0].content
+
+
+def test_detect_heading_ieee_patterns():
+    from worker import detect_heading
+
+    assert detect_heading("Abstract") == (1, "Abstract")
+    assert detect_heading("I. INTRODUCTION") == (1, "I. INTRODUCTION")
+    assert detect_heading("II. Related Work") == (1, "II. Related Work")
+    assert detect_heading("A. Recurrent and Convolutional Models") == (
+        2,
+        "A. Recurrent and Convolutional Models",
+    )
+    assert detect_heading("3.1 Attention Cost") == (2, "3.1 Attention Cost")
+    assert detect_heading("This is a normal body sentence.") is None

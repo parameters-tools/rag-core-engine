@@ -6,6 +6,7 @@ COPY Cargo.toml ./
 COPY migrations ./migrations
 COPY rag-core ./rag-core
 COPY rag-api ./rag-api
+COPY rag-cli ./rag-cli
 
 RUN cargo build --release --bin rag-core-engine
 

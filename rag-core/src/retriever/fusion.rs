@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::value::Kind;
+use qdrant_client::qdrant::vector_output::Vector as OutputVector;
+use qdrant_client::qdrant::vectors_output::VectorsOptions;
 use qdrant_client::qdrant::{
     Condition, Filter, Fusion, PrefetchQueryBuilder, Query, QueryPointsBuilder, ScoredPoint,
     Value, VectorInput,
@@ -132,6 +134,8 @@ impl QdrantHybridSearcher {
         let page_numbers = payload_u32_list(&payload, "page_numbers");
         let content = payload_str(&payload, "content").unwrap_or_default();
 
+        let embedding = extract_dense_vector(point.vectors.as_ref());
+
         Some(RetrievedChunk {
             chunk_id,
             doc_id,
@@ -141,6 +145,7 @@ impl QdrantHybridSearcher {
             rrf_score: point.score,
             rerank_score: None,
             content,
+            embedding,
         })
     }
 }
@@ -181,7 +186,8 @@ impl HybridSearcher for QdrantHybridSearcher {
                 .add_prefetch(sparse_prefetch)
                 .query(Query::new_fusion(Fusion::Rrf))
                 .limit(rrf_top_n)
-                .with_payload(true);
+                .with_payload(true)
+                .with_vectors(true);
 
             let resp = self
                 .client
@@ -195,6 +201,23 @@ impl HybridSearcher for QdrantHybridSearcher {
                 .filter_map(Self::map_scored_point)
                 .collect())
         })
+    }
+}
+
+fn extract_dense_vector(vectors: Option<&qdrant_client::qdrant::VectorsOutput>) -> Option<Vec<f32>> {
+    let opts = vectors?.vectors_options.as_ref()?;
+    match opts {
+        VectorsOptions::Vectors(named) => {
+            let v = named.vectors.get("dense")?;
+            match v.vector.as_ref()? {
+                OutputVector::Dense(d) => Some(d.data.clone()),
+                _ => None,
+            }
+        }
+        VectorsOptions::Vector(v) => match v.vector.as_ref()? {
+            OutputVector::Dense(d) => Some(d.data.clone()),
+            _ => None,
+        },
     }
 }
 

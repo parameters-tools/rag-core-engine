@@ -15,7 +15,7 @@ use crossterm::terminal::{Clear, ClearType};
 use crate::client::{ChatMessage, DoneEvent, RagClient, SourceCitation, SseEvent};
 use crate::prompt::{PromptAction, Spinner, read_prompt_line};
 use crate::render::{
-    BOLD, GREEN, MUTED, RED, RESET, StreamRenderer, WHITE, YELLOW, YELLOW_BG, print_banner,
+    BOLD, DIM, GREEN, MUTED, RED, RESET, WHITE, YELLOW, YELLOW_BG, print_banner,
     render_sources_and_meta,
 };
 
@@ -44,7 +44,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Ingest a file (.pdf, .md, .txt, .csv, .docx)
-    Ingest { path: PathBuf },
+    Ingest {
+        path: PathBuf,
+        /// Force re-ingestion even if SHA-256 already exists
+        #[arg(long)]
+        force: bool,
+    },
     /// List documents in the active collection
     Docs,
 }
@@ -57,7 +62,9 @@ async fn main() -> Result<()> {
 
     if let Some(cmd) = cli.command {
         match cmd {
-            Commands::Ingest { path } => run_ingest(&client, &path, &collection).await?,
+            Commands::Ingest { path, force } => {
+                run_ingest(&client, &path, &collection, force).await?
+            }
             Commands::Docs => run_docs(&client, &collection).await?,
         }
         return Ok(());
@@ -87,13 +94,17 @@ async fn main() -> Result<()> {
                 cmd_history.push(input.to_string());
 
                 if input == "/ingest" || input == "/add" {
-                    println!("{YELLOW}Usage:{RESET} /ingest <path-to-file>\n");
+                    println!("{YELLOW}Usage:{RESET} /ingest [--force] <path-to-file>\n");
                     continue;
                 }
 
                 if let Some(arg) = input.strip_prefix("/ingest ").or_else(|| input.strip_prefix("/add ")) {
-                    let path = expand_tilde(arg.trim().trim_matches('"').trim_matches('\''));
-                    if let Err(err) = run_ingest(&client, &path, &collection).await {
+                    let (path, force) = parse_ingest_args(arg);
+                    if path.as_os_str().is_empty() {
+                        println!("{YELLOW}Usage:{RESET} /ingest [--force] <path-to-file>\n");
+                        continue;
+                    }
+                    if let Err(err) = run_ingest(&client, &path, &collection, force).await {
                         println!("{RED}✗ Ingest error:{RESET} {err}\n");
                     }
                     continue;
@@ -171,13 +182,13 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run_ingest(client: &RagClient, path: &Path, collection: &str) -> Result<()> {
+async fn run_ingest(client: &RagClient, path: &Path, collection: &str, force: bool) -> Result<()> {
     if !path.exists() {
         anyhow::bail!("file not found: {}", path.display());
     }
 
     let spinner = Spinner::start(format!("Uploading {}...", path.display()));
-    let (status, resp) = match client.ingest_file(path, collection).await {
+    let (status, resp) = match client.ingest_file(path, collection, force).await {
         Ok(r) => r,
         Err(err) => {
             spinner.stop_and_clear().await;
@@ -187,8 +198,16 @@ async fn run_ingest(client: &RagClient, path: &Path, collection: &str) -> Result
 
     if status == 200 && resp.status == "INDEXED" {
         spinner.stop_and_clear().await;
+        let pages_str = resp
+            .page_count
+            .map(|p| format!("{p} pages · "))
+            .unwrap_or_default();
+        let chunks_str = resp
+            .chunk_count
+            .map(|c| format!("{c} chunks · "))
+            .unwrap_or_default();
         println!(
-            "{GREEN}✓{RESET} Cached (SHA-256 deduplicated) · doc_id {MUTED}{}{RESET}\n",
+            "{GREEN}✓{RESET} Cached (SHA-256) · {pages_str}{chunks_str}doc_id {MUTED}{}{RESET}\n",
             resp.doc_id
         );
         return Ok(());
@@ -217,10 +236,14 @@ async fn run_ingest(client: &RagClient, path: &Path, collection: &str) -> Result
             "CHUNKED" => spinner.set_label("Embedding & hybrid indexing..."),
             "INDEXED" => {
                 spinner.stop_and_clear().await;
+                let pages_str = job
+                    .page_count
+                    .map(|p| format!("{p} pages · "))
+                    .unwrap_or_default();
                 let chunks = job.chunk_count.unwrap_or(0);
                 println!(
-                    "{GREEN}✓{RESET} Indexed {WHITE}{}{RESET} ({YELLOW}{chunks} chunks{RESET})\n",
-                    path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
+                    "{GREEN}✓{RESET} Ingested · {pages_str}{chunks} chunks · doc_id {MUTED}{}{RESET}\n",
+                    resp.doc_id
                 );
                 return Ok(());
             }
@@ -294,13 +317,12 @@ async fn run_query(
 
     let mut sources: Vec<SourceCitation> = Vec::new();
     let mut full_answer = String::new();
+    let mut token_count: usize = 0;
     let mut done_meta: Option<DoneEvent> = None;
-    let mut renderer = StreamRenderer::new(0);
 
     while let Some(ev) = rx.recv().await {
         match ev {
             SseEvent::Sources(s) => {
-                renderer.set_max_cite(s.len());
                 sources = s;
                 if let Some(ref sp) = spinner {
                     sp.set_label("Generating...");
@@ -308,17 +330,9 @@ async fn run_query(
             }
             SseEvent::Token(delta) => {
                 full_answer.push_str(&delta);
-                let lines = renderer.push_delta(&delta);
-                if !lines.is_empty() {
-                    if let Some(sp) = spinner.take() {
-                        sp.stop_and_clear().await;
-                        println!();
-                    }
-                    let mut out = stdout().lock();
-                    for line in lines {
-                        let _ = writeln!(out, "{line}");
-                    }
-                    let _ = out.flush();
+                token_count += 1;
+                if let Some(ref sp) = spinner {
+                    sp.set_label(format!("Generating... ({token_count} tokens)"));
                 }
             }
             SseEvent::Done(done) => {
@@ -336,20 +350,32 @@ async fn run_query(
 
     if let Some(sp) = spinner.take() {
         sp.stop_and_clear().await;
-        if !renderer.has_printed() && !full_answer.is_empty() {
-            println!();
-        }
     }
 
-    let tail_lines = renderer.finish();
-    if !tail_lines.is_empty() {
+    let (verified_text, final_sources, reassigned_count) =
+        render::prepare_verified_answer(&full_answer, done_meta.as_ref(), &sources);
+    sources = final_sources;
+
+    if !verified_text.is_empty() {
+        let rendered_lines =
+            render::render_verified_answer(&verified_text, sources.len(), render::term_width());
         let mut out = stdout().lock();
-        for line in tail_lines {
+        let _ = writeln!(out);
+        for line in rendered_lines {
             let _ = writeln!(out, "{line}");
+        }
+        if reassigned_count > 0 {
+            let noun = if reassigned_count == 1 {
+                "citation"
+            } else {
+                "citations"
+            };
+            let _ = writeln!(out, "{DIM}({reassigned_count} {noun} reassigned){RESET}");
         }
         let _ = out.flush();
     }
 
+    full_answer = render::clean_latex(&verified_text);
     render_sources_and_meta(&sources, done_meta.as_ref());
 
     if let Some(ref d) = done_meta
@@ -366,6 +392,21 @@ async fn run_query(
     }
 
     Ok(sources)
+}
+
+fn parse_ingest_args(raw: &str) -> (PathBuf, bool) {
+    let mut force = false;
+    let mut path_parts = Vec::new();
+    for tok in raw.split_whitespace() {
+        if tok == "--force" || tok == "-f" {
+            force = true;
+        } else {
+            path_parts.push(tok);
+        }
+    }
+    let joined = path_parts.join(" ");
+    let cleaned = joined.trim().trim_matches('"').trim_matches('\'');
+    (expand_tilde(cleaned), force)
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {

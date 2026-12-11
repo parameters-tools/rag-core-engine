@@ -26,6 +26,7 @@ fn chunk(idx: usize, content: &str, rerank_score: Option<f32>) -> RetrievedChunk
         rrf_score: 0.03,
         rerank_score,
         content: content.to_string(),
+        embedding: None,
     }
 }
 
@@ -255,4 +256,67 @@ fn contextualizes_multi_turn_follow_up_query() {
     let q = build_contextual_query("How does that handle backpressure?", Some(&history));
     assert!(q.contains("Explain Block 1"));
     assert!(q.contains("How does that handle backpressure?"));
+}
+
+#[test]
+fn renumbers_and_sorts_adjacent_citations_and_reassigns_weak_ones() {
+    use rag_core::generator::citations::verify_and_renumber_citations;
+    use rag_core::generator::prompt::SourceCitation;
+
+    let sources = vec![
+        SourceCitation {
+            id: 1,
+            chunk_id: uuid::Uuid::new_v4(),
+            doc_id: uuid::Uuid::new_v4(),
+            source_filename: "paper.pdf".into(),
+            section_path: vec!["II. Related Work".into()],
+            page_numbers: vec![2],
+            rerank_score: Some(0.9),
+            content: "Recurrent and convolutional neural networks have been explored for sequence modeling.".into(),
+        },
+        SourceCitation {
+            id: 2,
+            chunk_id: uuid::Uuid::new_v4(),
+            doc_id: uuid::Uuid::new_v4(),
+            source_filename: "paper.pdf".into(),
+            section_path: vec!["Abstract".into()],
+            page_numbers: vec![1],
+            rerank_score: Some(0.8),
+            content: "We propose Average Is All You Need using exponential moving average decay.".into(),
+        },
+        SourceCitation {
+            id: 3,
+            chunk_id: uuid::Uuid::new_v4(),
+            doc_id: uuid::Uuid::new_v4(),
+            source_filename: "paper.pdf".into(),
+            section_path: vec!["III. Method".into()],
+            page_numbers: vec![3],
+            rerank_score: Some(0.85),
+            content: "Attention cost drops from quadratic O(n^2) to linear O(n) via EMA.".into(),
+        },
+        SourceCitation {
+            id: 4,
+            chunk_id: uuid::Uuid::new_v4(),
+            doc_id: uuid::Uuid::new_v4(),
+            source_filename: "paper.pdf".into(),
+            section_path: vec!["IV. Experiments".into()],
+            page_numbers: vec![4],
+            rerank_score: Some(0.75),
+            content: "Experiments confirm constant O(1) memory per decoding step.".into(),
+        },
+    ];
+
+    // Sentence 1 wrongly cites [1] (Related Work) despite talking about exponential moving average decay ([2]).
+    // Sentence 2 cites [4][3] out of order.
+    let answer = "The paper introduces exponential moving average decay [1]. It achieves linear complexity and constant memory per decoding step [4][3].";
+    let res = verify_and_renumber_citations(answer, &sources);
+
+    // [1] should be reassigned to source 2 ("Abstract"), then renumbered to [1];
+    // [4] and [3] appear next, so 4 -> [2] and 3 -> [3], sorted as [2][3] after renumbering.
+    assert_eq!(res.used_citations, vec![1, 2, 3]);
+    assert_eq!(res.sources.len(), 3);
+    assert_eq!(res.sources[0].section_path, vec!["Abstract"]);
+    assert!(res.answer.contains("[1]."));
+    assert!(res.answer.contains("[2][3]."));
+    assert!(!res.answer.contains("[4]"));
 }

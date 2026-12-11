@@ -28,6 +28,10 @@ pub struct IngestResponse {
     pub status: DocumentStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<i32>,
 }
 
 pub async fn ingest_document(
@@ -40,6 +44,7 @@ pub async fn ingest_document(
     let mut source_filename = None;
     let mut streamed = None;
     let mut collection_id: Option<String> = None;
+    let mut force_reingest = false;
 
     while let Some(mut field) = multipart
         .next_field()
@@ -56,6 +61,16 @@ pub async fn ingest_document(
                 if !trimmed.is_empty() {
                     collection_id = Some(trimmed);
                 }
+            }
+            Some("force") => {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::BadRequest(format!("invalid force flag: {e}")))?;
+                force_reingest = matches!(
+                    text.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes"
+                );
             }
             Some("file") if streamed.is_none() => {
                 let filename = field
@@ -129,6 +144,12 @@ pub async fn ingest_document(
     let sha256 = streamed.sha256.clone();
     let file_size_bytes = i64::try_from(streamed.size_bytes).unwrap_or(i64::MAX);
 
+    if force_reingest
+        && let Ok(Some(existing_id)) = state.repo.find_doc_id_by_sha256(&sha256, &collection_id).await
+    {
+        let _ = state.doc_manager.delete_document(existing_id).await;
+    }
+
     let decision = match state
         .repo
         .find_or_create_document_and_job(
@@ -157,6 +178,10 @@ pub async fn ingest_document(
             artifact_path,
         } => {
             remove_if_exists(&streamed.temp_path).await;
+            let (chunk_count, page_count) = read_chunk_and_page_counts(
+                &state.storage.chunks_path(doc_id),
+            )
+            .await;
             Ok((
                 StatusCode::OK,
                 Json(IngestResponse {
@@ -166,6 +191,8 @@ pub async fn ingest_document(
                     sha256,
                     status,
                     artifact_path: Some(artifact_path),
+                    chunk_count,
+                    page_count,
                 }),
             )
                 .into_response())
@@ -185,6 +212,8 @@ pub async fn ingest_document(
                     sha256,
                     status,
                     artifact_path: None,
+                    chunk_count: None,
+                    page_count: None,
                 }),
             )
                 .into_response())
@@ -237,11 +266,30 @@ pub async fn ingest_document(
                     sha256,
                     status: DocumentStatus::Pending,
                     artifact_path: None,
+                    chunk_count: None,
+                    page_count: None,
                 }),
             )
                 .into_response())
         }
     }
+}
+
+async fn read_chunk_and_page_counts(chunks_path: &std::path::Path) -> (Option<i32>, Option<i32>) {
+    let Ok(raw) = tokio::fs::read_to_string(chunks_path).await else {
+        return (None, None);
+    };
+    let Ok(doc) = serde_json::from_str::<rag_core::chunker::ChunkedDocument>(&raw) else {
+        return (None, None);
+    };
+    let chunk_count = Some(doc.chunk_count as i32);
+    let page_count = doc
+        .chunks
+        .iter()
+        .flat_map(|c| c.page_numbers.iter().copied())
+        .max()
+        .map(|p| p as i32);
+    (chunk_count, page_count)
 }
 
 fn sanitize_filename(name: &str) -> String {

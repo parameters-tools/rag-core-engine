@@ -260,10 +260,31 @@ impl PgRepository {
             status,
             artifact_path,
             chunk_count,
+            page_count: None,
             error_reason: row.try_get("error_reason")?,
             created_at,
             updated_at,
         }))
+    }
+
+    pub async fn find_doc_id_by_sha256(
+        &self,
+        sha256: &str,
+        collection_id: &str,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let row = sqlx::query(
+            r#"
+            SELECT doc_id
+            FROM documents
+            WHERE sha256 = $1 AND collection_id = $2
+            "#,
+        )
+        .bind(sha256)
+        .bind(collection_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.and_then(|r| r.try_get("doc_id").ok()))
     }
 
     pub async fn get_dashboard_metrics(

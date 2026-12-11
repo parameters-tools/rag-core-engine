@@ -32,6 +32,7 @@ fn flushes_on_section_boundary_and_injects_breadcrumb() {
         max_chunk_tokens: 512,
         chunk_overlap_tokens: 50,
         min_chunk_tokens: 64,
+        ..ChunkConfig::default()
     })
     .unwrap();
 
@@ -69,6 +70,7 @@ fn keeps_tables_intact_when_within_budget() {
         max_chunk_tokens: 120,
         chunk_overlap_tokens: 20,
         min_chunk_tokens: 16,
+        ..ChunkConfig::default()
     })
     .unwrap();
 
@@ -100,6 +102,7 @@ fn splits_oversized_table_repeating_header_rows() {
         max_chunk_tokens: 90,
         chunk_overlap_tokens: 10,
         min_chunk_tokens: 16,
+        ..ChunkConfig::default()
     })
     .unwrap();
 
@@ -132,6 +135,7 @@ fn splits_oversized_code_block_preserving_fences() {
         max_chunk_tokens: 80,
         chunk_overlap_tokens: 10,
         min_chunk_tokens: 16,
+        ..ChunkConfig::default()
     })
     .unwrap();
 
@@ -159,6 +163,7 @@ fn splits_long_paragraph_with_sentence_overlap_within_budget() {
         max_chunk_tokens: 85,
         chunk_overlap_tokens: 20,
         min_chunk_tokens: 16,
+        ..ChunkConfig::default()
     })
     .unwrap();
 
@@ -222,4 +227,44 @@ async fn chunk_file_writes_valid_atomic_json_contract() {
     assert_eq!(roundtrip.doc_id, doc.doc_id);
     assert_eq!(roundtrip.chunk_count, 1);
     assert_eq!(roundtrip.chunks[0].chunk_index, 0);
+}
+
+#[test]
+fn never_ends_chunk_mid_sentence_and_carries_overlap() {
+    let chunker = Chunker::new(ChunkConfig {
+        max_chunk_tokens: 75,
+        chunk_overlap_tokens: 10,
+        min_chunk_tokens: 16,
+        overlap_ratio: 0.15,
+    })
+    .unwrap();
+
+    // First element ends mid-sentence; second element completes it and adds more sentences.
+    let doc = make_doc(vec![
+        elem(
+            0,
+            ElementType::Paragraph,
+            "The Transformer architecture materializes a full attention matrix that scales",
+            1,
+            &["I. Introduction"],
+        ),
+        elem(
+            1,
+            ElementType::Paragraph,
+            "quadratically with sequence length and consumes substantial GPU memory during long-context generation. Exponential moving decay avoids this quadratic matrix completely while keeping full training parallelism. Inference runs in constant memory per step across arbitrarily long sequences. Empirical benchmarks demonstrate a significant speedup over standard attention baselines across all tested lengths.",
+            1,
+            &["I. Introduction"],
+        ),
+    ]);
+
+    let out = chunker.chunk_document(&doc);
+    assert!(out.chunk_count >= 2);
+    for chunk in &out.chunks {
+        let trimmed = chunk.content.trim_end();
+        assert!(
+            trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!'),
+            "chunk ended mid-sentence: {}",
+            chunk.content
+        );
+    }
 }

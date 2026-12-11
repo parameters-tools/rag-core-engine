@@ -1,3 +1,4 @@
+pub mod diversity;
 pub mod fusion;
 pub mod reranker;
 
@@ -30,7 +31,11 @@ pub struct RetrieverConfig {
     pub qdrant_collection: String,
     pub prefetch_limit: u64,
     pub rrf_top_n: u64,
+    pub candidate_pool: u64,
     pub default_top_k: usize,
+    pub mmr_lambda: f32,
+    pub dedup_cosine_threshold: f32,
+    pub front_matter_penalty: f32,
     pub reranker_provider: RerankerProvider,
     pub reranker_base_url: String,
     pub reranker_model: String,
@@ -45,7 +50,11 @@ impl Default for RetrieverConfig {
             qdrant_collection: "rag_chunks".to_string(),
             prefetch_limit: 50,
             rrf_top_n: 25,
-            default_top_k: 5,
+            candidate_pool: 20,
+            default_top_k: 6,
+            mmr_lambda: 0.7,
+            dedup_cosine_threshold: 0.92,
+            front_matter_penalty: 0.85,
             reranker_provider: RerankerProvider::Tei,
             reranker_base_url: "http://localhost:8081".to_string(),
             reranker_model: "BAAI/bge-reranker-base".to_string(),
@@ -80,6 +89,8 @@ pub struct RetrievedChunk {
     pub rrf_score: f32,
     pub rerank_score: Option<f32>,
     pub content: String,
+    #[serde(skip)]
+    pub embedding: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,20 +177,21 @@ impl Retriever {
         let dense = dense_vecs.pop().unwrap_or_default();
         let sparse = self.sparse.vectorize(&query);
 
-        // Step 2: Hybrid Qdrant prefetch & RRF fusion
+        // Step 2: Hybrid Qdrant prefetch & RRF fusion (fetch candidate pool)
+        let pool_limit = self.config.candidate_pool.max(top_k as u64);
         let rrf_candidates = self
             .searcher
             .hybrid_search(
-                dense,
+                dense.clone(),
                 sparse,
                 req.filters,
                 self.config.prefetch_limit,
-                self.config.rrf_top_n,
+                self.config.rrf_top_n.max(pool_limit),
             )
             .await?;
 
         // Step 3: Cross-encoder reranking with graceful fallback to RRF
-        let (mut results, reranked) = if wants_rerank && !rrf_candidates.is_empty() {
+        let (mut candidates, reranked) = if wants_rerank && !rrf_candidates.is_empty() {
             match self.reranker.rerank(&query, rrf_candidates.clone()).await {
                 Ok(reranked_hits) => {
                     let filtered: Vec<RetrievedChunk> = reranked_hits
@@ -197,7 +209,55 @@ impl Retriever {
             (rrf_candidates, false)
         };
 
-        results.truncate(top_k);
+        // Step 4: Front-matter penalty + Near-duplicate removal + MMR diversity
+        diversity::apply_front_matter_penalty(
+            &query,
+            &mut candidates,
+            self.config.front_matter_penalty,
+        );
+        candidates.truncate(pool_limit as usize);
+
+        let results = if candidates.len() > 1 {
+            let has_all_embs = candidates.iter().all(|c| c.embedding.is_some());
+            let embs_opt = if has_all_embs {
+                Some(
+                    candidates
+                        .iter()
+                        .filter_map(|c| c.embedding.clone())
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                let texts: Vec<String> = candidates.iter().map(|c| c.content.clone()).collect();
+                embed_batch_with_retry(self.embedder.as_ref(), &texts, 1)
+                    .await
+                    .ok()
+            };
+
+            match embs_opt {
+                Some(embs) if embs.len() == candidates.len() => {
+                    let (deduped, deduped_embs) = diversity::dedup_near_duplicates(
+                        candidates,
+                        &embs,
+                        self.config.dedup_cosine_threshold,
+                    );
+                    diversity::mmr_select(
+                        deduped,
+                        &deduped_embs,
+                        &dense,
+                        top_k,
+                        self.config.mmr_lambda,
+                    )
+                }
+                _ => {
+                    candidates.truncate(top_k);
+                    candidates
+                }
+            }
+        } else {
+            candidates.truncate(top_k);
+            candidates
+        };
+
         let latency_ms = start.elapsed().as_millis() as u64;
 
         Ok(RetrieveResponse {

@@ -5,12 +5,14 @@ pub fn count_tokens(bpe: &CoreBPE, text: &str) -> usize {
 }
 
 pub fn format_breadcrumb(source_filename: &str, section_path: &[String]) -> String {
-    let section = if section_path.is_empty() {
-        "Root".to_string()
+    if section_path.is_empty() {
+        format!("Document: {source_filename}\n\n")
     } else {
-        section_path.join(" > ")
-    };
-    format!("Document: {source_filename} | Section: {section}\n\n")
+        format!(
+            "Document: {source_filename} | Section: {}\n\n",
+            section_path.join(" > ")
+        )
+    }
 }
 
 /// Splits an oversized Markdown table into row-aligned sub-chunks, prepending
@@ -208,7 +210,7 @@ pub fn split_paragraph_with_overlap(
     chunks
 }
 
-fn tail_overlap_sentences(
+pub fn tail_overlap_sentences(
     bpe: &CoreBPE,
     sentences: &[String],
     overlap_tokens: usize,
@@ -234,7 +236,7 @@ fn tail_overlap_sentences(
     kept
 }
 
-fn split_sentences(text: &str) -> Vec<String> {
+pub fn split_sentences(text: &str) -> Vec<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -246,7 +248,8 @@ fn split_sentences(text: &str) -> Vec<String> {
     let mut i = 0usize;
 
     while i + 1 < bytes.len() {
-        let is_end = matches!(bytes[i], b'.' | b'?' | b'!') && bytes[i + 1] == b' ';
+        let is_end = matches!(bytes[i], b'.' | b'?' | b'!')
+            && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\n');
         if is_end {
             let slice = trimmed[start..=i].trim();
             if !slice.is_empty() {

@@ -66,6 +66,8 @@ pub struct JobStatusView {
     pub artifact_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chunk_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<i32>,
     pub error_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

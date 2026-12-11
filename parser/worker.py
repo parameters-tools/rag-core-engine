@@ -13,7 +13,34 @@ from docling_core.types.doc import DocItemLabel, SectionHeaderItem, TableItem
 
 from schemas import ElementType, ParsedDocument, ParsedElement
 
-_HEADING_RE = re.compile(r"^(?:Chapter\s+\d+[:.\s].*|\d+(?:\.\d+)*\.?\s+[A-Z].{2,80})$")
+_HEADING_L1_RE = re.compile(
+    r"^(?:"
+    r"Abstract|ABSTRACT|"
+    r"Chapter\s+\d+[:.\s].*|"
+    r"[IVXLCDM]+\.\s+[A-Za-z].{1,80}|"
+    r"\d+\.?\s+[A-Z].{2,80}"
+    r")$"
+)
+_HEADING_L2_RE = re.compile(
+    r"^(?:"
+    r"[A-Z]\.\s+[A-Za-z].{1,80}|"
+    r"\d+\.\d+(?:\.\d+)*\.?\s+[A-Za-z].{1,80}"
+    r")$"
+)
+
+
+def detect_heading(line: str) -> tuple[int, str] | None:
+    """Detects IEEE/academic/technical headings and returns (level, cleaned_title)."""
+    cleaned = " ".join(line.strip().split())
+    if not cleaned or len(cleaned) > 95:
+        return None
+    if cleaned.lower() == "abstract":
+        return 1, "Abstract"
+    if _HEADING_L1_RE.match(cleaned):
+        return 1, cleaned
+    if _HEADING_L2_RE.match(cleaned):
+        return 2, cleaned
+    return None
 
 
 def _extract_page_number(item: Any) -> int:
@@ -80,30 +107,52 @@ def _parse_digital_pdf_fast(
             if not raw_text or not raw_text.strip():
                 continue
 
-            # Normalize Windows line endings and split into logical blocks.
+            # Normalize Windows line endings and split into logical blocks,
+            # also breaking whenever a single line is itself a heading.
             normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
-            blocks = re.split(r"\n\s*\n", normalized)
+            blocks: list[str] = []
+            cur_lines: list[str] = []
+            for raw_line in normalized.splitlines():
+                stripped = raw_line.strip()
+                if not stripped:
+                    if cur_lines:
+                        blocks.append(" ".join(cur_lines))
+                        cur_lines.clear()
+                    continue
+                if detect_heading(stripped) is not None:
+                    if cur_lines:
+                        blocks.append(" ".join(cur_lines))
+                        cur_lines.clear()
+                    blocks.append(stripped)
+                else:
+                    cur_lines.append(stripped)
+            if cur_lines:
+                blocks.append(" ".join(cur_lines))
 
-            for block in blocks:
-                cleaned = " ".join(line.strip() for line in block.splitlines() if line.strip())
+            for cleaned in blocks:
                 if not cleaned:
                     continue
 
-                if _HEADING_RE.match(cleaned) and len(cleaned) <= 90:
-                    level = 2 if re.match(r"^\d+\.\d+", cleaned) else 1
-                    section_path = _update_section_stack(heading_stack, level, cleaned)
+                heading = detect_heading(cleaned)
+                if heading is not None:
+                    level, title = heading
+                    section_path = _update_section_stack(heading_stack, level, title)
                     hashes = "#" * level
                     elements.append(
                         ParsedElement(
                             element_id=f"{doc_id}:{idx}",
                             type="heading",
-                            content=f"{hashes} {cleaned}",
+                            content=f"{hashes} {title}",
                             page_number=page_idx,
                             section_path=section_path,
                         )
                     )
                 else:
-                    current_section = [entry[1] for entry in heading_stack]
+                    current_section = (
+                        [entry[1] for entry in heading_stack]
+                        if heading_stack
+                        else ["Title / Abstract"]
+                    )
                     elements.append(
                         ParsedElement(
                             element_id=f"{doc_id}:{idx}",
@@ -141,7 +190,11 @@ def _map_item(
         hashes = "#" * min(level, 6)
         return "heading", f"{hashes} {text}", section_path
 
-    current_section = [entry[1] for entry in heading_stack]
+    current_section = (
+        [entry[1] for entry in heading_stack]
+        if heading_stack
+        else ["Title / Abstract"]
+    )
 
     if label == DocItemLabel.TABLE or isinstance(item, TableItem):
         try:

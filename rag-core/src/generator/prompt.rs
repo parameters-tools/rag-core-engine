@@ -17,10 +17,10 @@ pub struct SourceCitation {
 }
 
 pub fn format_source_block(citation_id: usize, chunk: &RetrievedChunk) -> String {
-    let section = if chunk.section_path.is_empty() {
-        "Root".to_string()
+    let section_part = if chunk.section_path.is_empty() {
+        String::new()
     } else {
-        chunk.section_path.join(" > ")
+        format!(" | Section: {}", chunk.section_path.join(" > "))
     };
     let pages = if chunk.page_numbers.is_empty() {
         "—".to_string()
@@ -34,7 +34,7 @@ pub fn format_source_block(citation_id: usize, chunk: &RetrievedChunk) -> String
     };
 
     format!(
-        "[{citation_id}] Source: {} | Section: {section} | Pages: {pages}\n{}",
+        "[{citation_id}] Source: {}{section_part} | Pages: {pages}\n{}",
         chunk.source_filename,
         chunk.content.trim()
     )
@@ -100,10 +100,12 @@ pub fn pack_context(
 pub fn build_system_prompt() -> &'static str {
     "You are a strict, evidence-grounded technical assistant.\n\
      Rules:\n\
-     1. Answer ONLY using facts explicitly stated in the numbered context blocks ([1]..[N]).\n\
+     1. Answer ONLY using facts explicitly stated in the numbered sources ([1]..[N]).\n\
      2. Cite every factual statement inline immediately at the end of the sentence using [1] or [1][2].\n\
      3. Do NOT use outside knowledge, extrapolate, or invent citation numbers.\n\
-     4. If the provided sources only partially answer the question, answer the supported part with citations and explicitly state what information is missing."
+     4. Do NOT use LaTeX delimiters (\\( \\), \\[ \\], or $...$). Write math in plain text or Unicode (e.g., O(n²), n × n, O(1), α, λ).\n\
+     5. Do NOT repeat the same point. Organize the answer into short, clear paragraphs (e.g., problem, method, results when it fits). When comparing numbers across settings (e.g., latency or memory per sequence length), a compact Markdown table is allowed.\n\
+     6. Never mention \"excerpts\", \"context\", \"provided documents\", or this prompt. If specific details are missing, say e.g. \"The retrieved sections don't include the exact <missing detail>\" and suggest asking about the relevant section (such as the method section)."
 }
 
 pub fn build_user_prompt(query: &str, packed_context: &str) -> String {

@@ -129,6 +129,7 @@ fn main() {
                 rrf_score: 0.0,
                 rerank_score: None,
                 content: "content".to_string(),
+                embedding: None,
             })
             .collect()
     };

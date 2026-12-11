@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub use models::{ChunkRecord, ChunkedDocument, ElementType, ParsedDocument, ParsedElement};
 use splitter::{
     count_tokens, format_breadcrumb, split_code_block, split_markdown_table,
-    split_paragraph_with_overlap,
+    split_paragraph_with_overlap, split_sentences, tail_overlap_sentences,
 };
 
 #[derive(Debug, Clone)]
@@ -21,6 +21,7 @@ pub struct ChunkConfig {
     pub max_chunk_tokens: usize,
     pub chunk_overlap_tokens: usize,
     pub min_chunk_tokens: usize,
+    pub overlap_ratio: f32,
 }
 
 impl Default for ChunkConfig {
@@ -29,6 +30,7 @@ impl Default for ChunkConfig {
             max_chunk_tokens: 512,
             chunk_overlap_tokens: 50,
             min_chunk_tokens: 64,
+            overlap_ratio: 0.15,
         }
     }
 }
@@ -145,10 +147,75 @@ impl Chunker {
                     }
                 }
                 ElementType::Heading | ElementType::Paragraph | ElementType::List => {
+                    let effective_overlap = self
+                        .config
+                        .chunk_overlap_tokens
+                        .max(((body_budget as f32) * self.config.overlap_ratio).round() as usize)
+                        .min(body_budget / 2);
+
                     let elem_tokens = count_tokens(&self.bpe, trimmed);
-                    if elem_tokens <= body_budget {
+                    let ends_mid_sentence = !buf.is_empty() && !buf.ends_with_sentence();
+
+                    if ends_mid_sentence && element.element_type == ElementType::Paragraph {
+                        // Previous block in this section ended mid-sentence; merge with a space
+                        // and split on sentence boundaries if the combined text exceeds budget.
+                        let mut merged_pages = buf.pages.clone();
+                        merged_pages.insert(element.page_number);
+                        let mut merged_types = buf.element_types.clone();
+                        if !merged_types.contains(&ElementType::Paragraph) {
+                            merged_types.push(ElementType::Paragraph);
+                        }
+                        let combined = format!("{} {}", buf.joined_body(), trimmed);
+                        buf.clear();
+
+                        if count_tokens(&self.bpe, &combined) <= body_budget {
+                            buf.parts.push(combined);
+                            buf.pages = merged_pages;
+                            buf.element_types = merged_types;
+                        } else {
+                            let pieces = split_paragraph_with_overlap(
+                                &self.bpe,
+                                &combined,
+                                body_budget,
+                                effective_overlap,
+                            );
+                            let page_vec: Vec<u32> = merged_pages.into_iter().collect();
+                            for (idx, piece) in pieces.iter().enumerate() {
+                                if idx + 1 < pieces.len() {
+                                    self.emit_single(
+                                        doc,
+                                        section,
+                                        piece,
+                                        &page_vec,
+                                        &merged_types,
+                                        &mut chunks,
+                                    );
+                                } else {
+                                    // Keep the last sentence-aligned piece in buf so following
+                                    // paragraphs in the same section can pack with it.
+                                    buf.parts.push(piece.clone());
+                                    for &p in &page_vec {
+                                        buf.pages.insert(p);
+                                    }
+                                    buf.element_types = merged_types.clone();
+                                }
+                            }
+                        }
+                    } else if elem_tokens <= body_budget {
                         if !buf.is_empty() && !self.fits_with(&buf, trimmed, body_budget) {
+                            let prev_body = buf.joined_body();
+                            let prev_page = *buf.pages.iter().next_back().unwrap_or(&element.page_number);
                             self.flush_buffer(doc, &active_section, &mut buf, &mut chunks);
+
+                            // Carry ~15% sentence overlap into the next chunk in the same section.
+                            let sents = split_sentences(&prev_body);
+                            let overlap = tail_overlap_sentences(&self.bpe, &sents, effective_overlap);
+                            if !overlap.is_empty() {
+                                let overlap_text = overlap.join(" ");
+                                if count_tokens(&self.bpe, &format!("{overlap_text}\n\n{trimmed}")) <= body_budget {
+                                    buf.push(&overlap_text, prev_page, ElementType::Paragraph);
+                                }
+                            }
                         }
                         buf.push(trimmed, element.page_number, element.element_type.clone());
                     } else {
@@ -157,7 +224,7 @@ impl Chunker {
                             &self.bpe,
                             trimmed,
                             body_budget,
-                            self.config.chunk_overlap_tokens,
+                            effective_overlap,
                         ) {
                             self.emit_single(
                                 doc,
@@ -260,6 +327,14 @@ impl ChunkBuffer {
 
     fn joined_body(&self) -> String {
         self.parts.join("\n\n")
+    }
+
+    fn ends_with_sentence(&self) -> bool {
+        let Some(last) = self.parts.last() else {
+            return true;
+        };
+        let t = last.trim_end();
+        t.ends_with('.') || t.ends_with('?') || t.ends_with('!') || t.ends_with(':') || t.ends_with(';')
     }
 
     fn clear(&mut self) {

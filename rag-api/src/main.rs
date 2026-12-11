@@ -58,7 +58,8 @@ async fn main() -> Result<()> {
         .context("failed to initialize Block 4 hybrid retriever")?;
 
     let generator = Generator::from_config(config.generator_config.clone(), retriever.clone())
-        .context("failed to initialize Block 5 grounded generator")?;
+        .context("failed to initialize Block 5 grounded generator")?
+        .with_chunks_dir(config.storage_dir.join("chunks"));
 
     let runner = Arc::new(SubprocessParserRunner::new(
         config.python_bin.clone(),

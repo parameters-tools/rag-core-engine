@@ -52,14 +52,22 @@ pub async fn generate_answer(
                 hallucinated_citations,
                 retrieval_ms,
                 generation_ms,
+                verify_ms,
+                reassigned_count,
                 refused,
+                final_answer,
+                final_sources,
             } => {
                 let data = json!({
                     "used_citations": used_citations,
                     "hallucinated_citations": hallucinated_citations,
                     "retrieval_ms": retrieval_ms,
                     "generation_ms": generation_ms,
-                    "refused": refused
+                    "verify_ms": verify_ms,
+                    "reassigned_count": reassigned_count,
+                    "refused": refused,
+                    "final_answer": final_answer,
+                    "final_sources": final_sources
                 })
                 .to_string();
                 Event::default().event("done").data(data)
