@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use crossterm::cursor::MoveTo;
+use crossterm::execute;
+use crossterm::terminal::{Clear, ClearType};
 
 use crate::client::{ChatMessage, DoneEvent, RagClient, SourceCitation, SseEvent};
 use crate::prompt::{PromptAction, Spinner, read_prompt_line};
@@ -83,8 +86,13 @@ async fn main() -> Result<()> {
                 }
                 cmd_history.push(input.to_string());
 
+                if input == "/ingest" || input == "/add" {
+                    println!("{YELLOW}Usage:{RESET} /ingest <path-to-file>\n");
+                    continue;
+                }
+
                 if let Some(arg) = input.strip_prefix("/ingest ").or_else(|| input.strip_prefix("/add ")) {
-                    let path = PathBuf::from(arg.trim().trim_matches('"').trim_matches('\''));
+                    let path = expand_tilde(arg.trim().trim_matches('"').trim_matches('\''));
                     if let Err(err) = run_ingest(&client, &path, &collection).await {
                         println!("{RED}✗ Ingest error:{RESET} {err}\n");
                     }
@@ -123,7 +131,9 @@ async fn main() -> Result<()> {
                 if input == "/clear" {
                     history.clear();
                     last_sources.clear();
-                    println!("{MUTED}Conversation cleared.{RESET}\n");
+                    let _ = execute!(stdout(), Clear(ClearType::All), MoveTo(0, 0));
+                    let online = client.health().await;
+                    print_banner(&cli.api_url, &collection, online);
                     continue;
                 }
 
@@ -340,4 +350,13 @@ async fn run_query(
     }
 
     Ok(sources)
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(raw)
 }
