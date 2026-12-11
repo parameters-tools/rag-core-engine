@@ -23,7 +23,7 @@ pub fn term_width() -> usize {
 }
 
 pub fn print_banner(api_url: &str, collection: &str, online: bool) {
-    let inner_w = term_width().saturating_sub(2).clamp(50, 96);
+    let inner_w = term_width().saturating_sub(2).max(40);
     let top_rule = "─".repeat(inner_w);
 
     let status_plain = if online { "● ONLINE" } else { "● OFFLINE" };
@@ -558,10 +558,19 @@ pub fn render_sources_and_meta(sources: &[SourceCitation], done: Option<&DoneEve
         }
 
         if !sources.is_empty() {
+            let visible_sources: Vec<&SourceCitation> = if d.used_citations.is_empty() {
+                sources.iter().collect()
+            } else {
+                sources
+                    .iter()
+                    .filter(|s| d.used_citations.contains(&s.id))
+                    .collect()
+            };
+
             let _ = writeln!(out, "\n{YELLOW}{BOLD}Sources{RESET}");
-            for src in sources {
+            for src in visible_sources {
                 let cited_mark = if d.used_citations.contains(&src.id) {
-                    format!("{YELLOW_BG}{BOLD} [{}] {RESET}", src.id)
+                    format!("{YELLOW_BG}{BOLD}[{}]{RESET}", src.id)
                 } else {
                     format!("{MUTED}[{}]{RESET}", src.id)
                 };
@@ -580,10 +589,11 @@ pub fn render_sources_and_meta(sources: &[SourceCitation], done: Option<&DoneEve
                     .rerank_score
                     .map(|s| format!(" {MUTED}(score {s:.3}){RESET}"))
                     .unwrap_or_default();
+                let snippet = source_snippet(&src.content, 48);
 
                 let _ = writeln!(
                     out,
-                    "  {cited_mark} {WHITE}{}{RESET} {MUTED}· {section} · p.{pages}{RESET}{score_str}",
+                    "  {cited_mark} {WHITE}{}{RESET} {MUTED}· {section} · p.{pages}{RESET}{score_str} {DIM}\"{snippet}\"{RESET}",
                     src.source_filename
                 );
             }
@@ -605,6 +615,20 @@ pub fn render_sources_and_meta(sources: &[SourceCitation], done: Option<&DoneEve
     }
     let _ = writeln!(out);
     let _ = out.flush();
+}
+
+fn source_snippet(content: &str, max_chars: usize) -> String {
+    let body = content
+        .split_once("\n\n")
+        .map(|(_, rest)| rest)
+        .unwrap_or(content);
+    let collapsed: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let head: String = collapsed.chars().take(max_chars).collect();
+        format!("{head}…")
+    }
 }
 
 #[cfg(test)]
