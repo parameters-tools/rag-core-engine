@@ -33,7 +33,7 @@ pub fn print_banner(api_url: &str, collection: &str, online: bool) {
         format!("{RED}{BOLD}● OFFLINE{RESET}")
     };
 
-    let left_1 = "  RAG CORE CLI";
+    let left_1 = "  BOX";
     let right_1_plain = format!("collection: {collection}  {status_plain}  ");
     let pad_1 = inner_w.saturating_sub(left_1.chars().count() + right_1_plain.chars().count());
     let line_1 = format!(

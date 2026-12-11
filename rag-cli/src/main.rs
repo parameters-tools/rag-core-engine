@@ -20,7 +20,7 @@ use crate::render::{
 };
 
 #[derive(Parser)]
-#[command(name = "rag", version, about = "RAG Core Engine interactive CLI")]
+#[command(name = "box", version, about = "BOX — RAG Core Engine interactive CLI")]
 struct Cli {
     /// Base URL of rag-api
     #[arg(long, env = "RAG_API_URL", default_value = "http://localhost:8080")]
