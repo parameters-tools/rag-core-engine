@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::cursor::{MoveLeft, MoveToColumn, MoveUp};
+use crossterm::cursor::{MoveToColumn, MoveUp};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{self, Clear, ClearType};
@@ -30,7 +30,7 @@ impl Drop for RawModeGuard {
     }
 }
 
-/// Renders the Antigravity-style two parallel straight white lines prompt bar:
+/// Renders the two parallel straight white lines prompt bar:
 /// ────────────────────────────────────────────────────────────────────────
 /// >> type your prompt
 /// ────────────────────────────────────────────────────────────────────────
@@ -44,12 +44,24 @@ pub fn read_prompt_line(history: &[String]) -> Result<PromptAction> {
     // Reserve 3 lines and draw initial frame
     write!(out, "\r\n\r\n")?;
     execute!(out, MoveUp(2))?;
-    draw_box(&mut out, &buf, cursor)?;
+    let mut drawn_w = term_width();
+    draw_box(&mut out, &buf, cursor, drawn_w, 1)?;
 
     loop {
         match event::read()? {
-            Event::Resize(_, _) => {
-                draw_box(&mut out, &buf, cursor)?;
+            Event::Resize(mut new_cols, _) => {
+                // Coalesce rapid resize events during window maximize/un-maximize
+                while event::poll(Duration::from_millis(20))? {
+                    if let Event::Resize(w, _) = event::read()? {
+                        new_cols = w;
+                    } else {
+                        break;
+                    }
+                }
+                let cols = (new_cols as usize).max(1);
+                let top_wrapped_rows = ((drawn_w.saturating_sub(1)) / cols) + 1;
+                drawn_w = (cols.saturating_sub(1)).max(20);
+                draw_box(&mut out, &buf, cursor, drawn_w, top_wrapped_rows as u16)?;
             }
             Event::Key(KeyEvent {
                 code,
@@ -140,23 +152,34 @@ pub fn read_prompt_line(history: &[String]) -> Result<PromptAction> {
                     _ => {}
                 }
 
-                draw_box(&mut out, &buf, cursor)?;
+                drawn_w = term_width();
+                draw_box(&mut out, &buf, cursor, drawn_w, 1)?;
             }
             _ => {}
         }
     }
 }
 
-fn draw_box(out: &mut impl Write, buf: &[char], cursor: usize) -> Result<()> {
-    let w = term_width();
-    let rule = "─".repeat(w);
+fn draw_box(
+    out: &mut impl Write,
+    buf: &[char],
+    cursor: usize,
+    width: usize,
+    move_up_rows: u16,
+) -> Result<()> {
+    let rule = "─".repeat(width);
 
-    // Currently positioned on line 2 (the input line). Move up 1 to draw top line.
-    execute!(out, MoveUp(1), MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+    // Move to the start of the top line and wipe everything from there down
+    // so wrapped lines from a previous wider terminal width never leave artifacts.
+    execute!(
+        out,
+        MoveUp(move_up_rows),
+        MoveToColumn(0),
+        Clear(ClearType::FromCursorDown)
+    )?;
+
     write!(out, "{WHITE}{rule}{RESET}\r\n")?;
 
-    // Line 2: >> input or placeholder
-    execute!(out, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
     if buf.is_empty() {
         write!(
             out,
@@ -167,26 +190,16 @@ fn draw_box(out: &mut impl Write, buf: &[char], cursor: usize) -> Result<()> {
         write!(out, "{YELLOW}{BOLD}>>{RESET} {WHITE}{text}{RESET}\r\n")?;
     }
 
-    // Line 3: bottom parallel white line
-    execute!(out, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
     write!(out, "{WHITE}{rule}{RESET}")?;
 
     // Return cursor to line 2 at column `3 + cursor`
     execute!(out, MoveUp(1), MoveToColumn((3 + cursor) as u16))?;
-    // Ensure cursor is visible if terminal moved it
-    let _ = MoveLeft(0);
     out.flush()?;
     Ok(())
 }
 
 fn clear_box(out: &mut impl Write) -> Result<()> {
-    // Move to top line, clear all 3 lines, leave cursor at top line.
-    execute!(out, MoveUp(1), MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    write!(out, "\r\n")?;
-    execute!(out, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    write!(out, "\r\n")?;
-    execute!(out, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-    execute!(out, MoveUp(2), MoveToColumn(0))?;
+    execute!(out, MoveUp(1), MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
     out.flush()?;
     Ok(())
 }
