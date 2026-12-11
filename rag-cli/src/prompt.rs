@@ -45,7 +45,7 @@ pub fn read_prompt_line(history: &[String]) -> Result<PromptAction> {
     write!(out, "\r\n\r\n")?;
     execute!(out, MoveUp(2))?;
     let mut drawn_w = term_width();
-    draw_box(&mut out, &buf, cursor, drawn_w, 1)?;
+    draw_box(&mut out, &buf, cursor, drawn_w, 0)?;
 
     loop {
         match event::read()? {
@@ -171,12 +171,10 @@ fn draw_box(
 
     // Move to the start of the top line and wipe everything from there down
     // so wrapped lines from a previous wider terminal width never leave artifacts.
-    execute!(
-        out,
-        MoveUp(move_up_rows),
-        MoveToColumn(0),
-        Clear(ClearType::FromCursorDown)
-    )?;
+    if move_up_rows > 0 {
+        execute!(out, MoveUp(move_up_rows))?;
+    }
+    execute!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
 
     write!(out, "{WHITE}{rule}{RESET}\r\n")?;
 
