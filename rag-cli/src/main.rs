@@ -13,7 +13,7 @@ use crate::client::{ChatMessage, DoneEvent, RagClient, SourceCitation, SseEvent}
 use crate::prompt::{PromptAction, Spinner, read_prompt_line};
 use crate::render::{
     BOLD, GREEN, MUTED, RED, RESET, WHITE, YELLOW, YELLOW_BG, print_banner,
-    render_markdown_response,
+    render_sources_and_meta,
 };
 
 #[derive(Parser)]
@@ -285,7 +285,6 @@ async fn run_query(
     let mut sources: Vec<SourceCitation> = Vec::new();
     let mut full_answer = String::new();
     let mut done_meta: Option<DoneEvent> = None;
-    let mut streamed_lines = 0usize;
 
     while let Some(ev) = rx.recv().await {
         match ev {
@@ -300,7 +299,6 @@ async fn run_query(
                     sp.stop_and_clear().await;
                     println!();
                 }
-                streamed_lines += delta.matches('\n').count();
                 full_answer.push_str(&delta);
                 let mut out = stdout().lock();
                 let _ = write!(out, "{WHITE}{delta}{RESET}");
@@ -323,15 +321,10 @@ async fn run_query(
         sp.stop_and_clear().await;
     }
 
-    // Re-render the completed response with full Markdown + yellow [n] citation badges + Sources.
     if !full_answer.is_empty() {
-        let lines_to_clear = streamed_lines + 2;
-        let mut out = stdout().lock();
-        let _ = write!(out, "\r\x1b[{lines_to_clear}A\x1b[J");
-        let _ = out.flush();
+        println!();
     }
-
-    render_markdown_response(&full_answer, &sources, done_meta.as_ref());
+    render_sources_and_meta(&sources, done_meta.as_ref());
 
     if let Some(ref d) = done_meta
         && !d.refused

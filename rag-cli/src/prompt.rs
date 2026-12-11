@@ -47,92 +47,102 @@ pub fn read_prompt_line(history: &[String]) -> Result<PromptAction> {
     draw_box(&mut out, &buf, cursor)?;
 
     loop {
-        if let Event::Key(KeyEvent {
-            code,
-            modifiers,
-            kind,
-            ..
-        }) = event::read()?
-        {
-            if kind != event::KeyEventKind::Press && kind != event::KeyEventKind::Repeat {
-                continue;
+        match event::read()? {
+            Event::Resize(_, _) => {
+                draw_box(&mut out, &buf, cursor)?;
             }
+            Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind,
+                ..
+            }) => {
+                if kind != event::KeyEventKind::Press && kind != event::KeyEventKind::Repeat {
+                    continue;
+                }
 
-            if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c' | 'd'))
-            {
-                clear_box(&mut out)?;
-                return Ok(PromptAction::Exit);
-            }
-
-            match code {
-                KeyCode::Enter => {
-                    let text: String = buf.iter().collect();
+                if modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(code, KeyCode::Char('c' | 'd'))
+                {
                     clear_box(&mut out)?;
-                    if !text.trim().is_empty() {
-                        writeln!(out, "{YELLOW}{BOLD}>>{RESET} {WHITE}{}{RESET}\r", text.trim())?;
-                        out.flush()?;
+                    return Ok(PromptAction::Exit);
+                }
+
+                match code {
+                    KeyCode::Enter => {
+                        let text: String = buf.iter().collect();
+                        clear_box(&mut out)?;
+                        if !text.trim().is_empty() {
+                            writeln!(
+                                out,
+                                "{YELLOW}{BOLD}>>{RESET} {WHITE}{}{RESET}\r",
+                                text.trim()
+                            )?;
+                            out.flush()?;
+                        }
+                        return Ok(PromptAction::Submit(text));
                     }
-                    return Ok(PromptAction::Submit(text));
-                }
-                KeyCode::Backspace => {
-                    if cursor > 0 {
-                        cursor -= 1;
-                        buf.remove(cursor);
-                    }
-                }
-                KeyCode::Delete => {
-                    if cursor < buf.len() {
-                        buf.remove(cursor);
-                    }
-                }
-                KeyCode::Left => {
-                    cursor = cursor.saturating_sub(1);
-                }
-                KeyCode::Right => {
-                    if cursor < buf.len() {
-                        cursor += 1;
-                    }
-                }
-                KeyCode::Home => {
-                    cursor = 0;
-                }
-                KeyCode::End => {
-                    cursor = buf.len();
-                }
-                KeyCode::Up => {
-                    if !history.is_empty() {
-                        let next = match hist_idx {
-                            None => history.len() - 1,
-                            Some(i) => i.saturating_sub(1),
-                        };
-                        hist_idx = Some(next);
-                        buf = history[next].chars().collect();
-                        cursor = buf.len();
-                    }
-                }
-                KeyCode::Down => {
-                    if let Some(i) = hist_idx {
-                        if i + 1 < history.len() {
-                            hist_idx = Some(i + 1);
-                            buf = history[i + 1].chars().collect();
-                            cursor = buf.len();
-                        } else {
-                            hist_idx = None;
-                            buf.clear();
-                            cursor = 0;
+                    KeyCode::Backspace => {
+                        if cursor > 0 {
+                            cursor -= 1;
+                            buf.remove(cursor);
                         }
                     }
-                }
-                KeyCode::Char(c) => {
-                    if !modifiers.contains(KeyModifiers::CONTROL) {
-                        buf.insert(cursor, c);
-                        cursor += 1;
+                    KeyCode::Delete => {
+                        if cursor < buf.len() {
+                            buf.remove(cursor);
+                        }
                     }
+                    KeyCode::Left => {
+                        cursor = cursor.saturating_sub(1);
+                    }
+                    KeyCode::Right => {
+                        if cursor < buf.len() {
+                            cursor += 1;
+                        }
+                    }
+                    KeyCode::Home => {
+                        cursor = 0;
+                    }
+                    KeyCode::End => {
+                        cursor = buf.len();
+                    }
+                    KeyCode::Up => {
+                        if !history.is_empty() {
+                            let next = match hist_idx {
+                                None => history.len() - 1,
+                                Some(i) => i.saturating_sub(1),
+                            };
+                            hist_idx = Some(next);
+                            buf = history[next].chars().collect();
+                            cursor = buf.len();
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(i) = hist_idx {
+                            if i + 1 < history.len() {
+                                hist_idx = Some(i + 1);
+                                buf = history[i + 1].chars().collect();
+                                cursor = buf.len();
+                            } else {
+                                hist_idx = None;
+                                buf.clear();
+                                cursor = 0;
+                            }
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        if !modifiers.contains(KeyModifiers::CONTROL) {
+                            buf.insert(cursor, c);
+                            cursor += 1;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
 
-            draw_box(&mut out, &buf, cursor)?;
+                draw_box(&mut out, &buf, cursor)?;
+            }
+            _ => {}
         }
     }
 }

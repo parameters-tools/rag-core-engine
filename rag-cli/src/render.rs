@@ -17,8 +17,8 @@ pub const RESET: &str = "\x1b[0m";
 
 pub fn term_width() -> usize {
     terminal::size()
-        .map(|(w, _)| (w as usize).clamp(40, 120))
-        .unwrap_or(80)
+        .map(|(w, _)| (w as usize).saturating_sub(1).max(20))
+        .unwrap_or(79)
 }
 
 pub fn print_banner(api_url: &str, collection: &str, online: bool) {
@@ -35,6 +35,67 @@ pub fn print_banner(api_url: &str, collection: &str, online: bool) {
     );
 }
 
+pub fn render_sources_and_meta(sources: &[SourceCitation], done: Option<&DoneEvent>) {
+    let mut out = stdout().lock();
+    if let Some(d) = done {
+        if d.refused {
+            let _ = writeln!(
+                out,
+                "\n{YELLOW}[GUARDRAIL]{RESET} {MUTED}Refused due to insufficient evidence.{RESET}"
+            );
+        }
+
+        if !sources.is_empty() {
+            let _ = writeln!(out, "\n{YELLOW}{BOLD}Sources{RESET}");
+            for src in sources {
+                let cited_mark = if d.used_citations.contains(&src.id) {
+                    format!("{YELLOW_BG}{BOLD} [{}] {RESET}", src.id)
+                } else {
+                    format!("{MUTED}[{}]{RESET}", src.id)
+                };
+                let section = if src.section_path.is_empty() {
+                    "Root".to_string()
+                } else {
+                    src.section_path.join(" > ")
+                };
+                let pages = src
+                    .page_numbers
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let score_str = src
+                    .rerank_score
+                    .map(|s| format!(" {MUTED}(score {s:.3}){RESET}"))
+                    .unwrap_or_default();
+
+                let _ = writeln!(
+                    out,
+                    "  {cited_mark} {WHITE}{}{RESET} {MUTED}· {section} · p.{pages}{RESET}{score_str}",
+                    src.source_filename
+                );
+            }
+        }
+
+        let mut meta = format!(
+            "\n{MUTED}ret {}ms · gen {}ms · {} cited",
+            d.retrieval_ms,
+            d.generation_ms,
+            d.used_citations.len()
+        );
+        if !d.hallucinated_citations.is_empty() {
+            meta.push_str(&format!(
+                " · {RED}invalid citations: {:?}{MUTED}",
+                d.hallucinated_citations
+            ));
+        }
+        let _ = writeln!(out, "{meta}{RESET}");
+    }
+    let _ = writeln!(out);
+    let _ = out.flush();
+}
+
+#[allow(dead_code)]
 /// Renders Markdown + `[n]` citation badges cleanly to ANSI terminal output.
 pub fn render_markdown_response(
     answer: &str,
